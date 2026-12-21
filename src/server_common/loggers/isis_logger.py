@@ -2,10 +2,7 @@
 Access to external loggers at ISIS
 """
 
-from __future__ import absolute_import, division, print_function, unicode_literals
-
 import codecs
-import contextlib
 
 # This file is part of the ISIS IBEX application.
 # Copyright (C) 2012-2016 Science & Technology Facilities Council.
@@ -24,7 +21,6 @@ import contextlib
 # http://opensource.org/licenses/eclipse-1.0.php
 import datetime
 import socket
-import traceback
 from concurrent.futures import ThreadPoolExecutor
 
 from server_common.loggers.logger import Logger
@@ -46,15 +42,18 @@ class IsisLogger(Logger):
 
     executor = None
 
-    def __init__(self, logger_port=MESSAGE_LOG_LOGGER_PORT, ioc_name="BLOCKSRV"):
-        super(IsisLogger, self).__init__()
+    def __init__(
+        self, logger_port: int = MESSAGE_LOG_LOGGER_PORT, ioc_name: str = "BLOCKSRV"
+    ) -> None:
+        super().__init__()
         self.ioc_log_host = LOCALHOST
         self.ioc_log_port = logger_port
+        self.sock = None
         self._ioc_name = ioc_name
         self.start_thread_pool()
 
     @classmethod
-    def start_thread_pool(cls):
+    def start_thread_pool(cls) -> None:
         """
         Start the thread pool if not started
         """
@@ -62,7 +61,7 @@ class IsisLogger(Logger):
             cls.executor = ThreadPoolExecutor(max_workers=1)
 
     @classmethod
-    def stop_thread_pool(cls):
+    def stop_thread_pool(cls) -> None:
         """
         Stop the thread pool; wait for pool to finish
         """
@@ -70,29 +69,30 @@ class IsisLogger(Logger):
             cls.executor.shutdown(wait=True)
             cls.executor = None
 
-    def write_to_log(self, message, severity="INFO", src=None):
-        """Writes a message to the IOC log. It is preferable to use print_and_log for easier debugging.
+    def write_to_log(self, message: str, severity: str = "INFO", src: str | None = None) -> None:
+        """Writes a message to the IOC log. It is preferable to use print_and_log for
+           easier debugging.
         Args:
             message (string): message to write to the log
-            severity (string, optional): Gives the severity of the message. Expected severities are MAJOR, MINOR and
-                INFO. Default severity is INFO
+            severity (string, optional): Gives the severity of the message.
+            Expected severities are MAJOR, MINOR and INFO. Default severity is INFO
             src (string, optional): Gives the source of the message. Defaults to loggers source.
         """
         if src is None:
             src = self._ioc_name
         msg_time = datetime.datetime.now()
+        assert IsisLogger.executor is not None
         IsisLogger.executor.submit(
             self._queued_write_to_log,
             message,
             severity,
             src,
-            self.ioc_log_host,
-            self.ioc_log_port,
             msg_time,
         )
 
-    @staticmethod
-    def _queued_write_to_log(message, severity, src, ioc_log_host, ioc_log_port, msg_time):
+    def _queued_write_to_log(
+        self, message: str, severity: str, src: str, msg_time: datetime.datetime
+    ) -> None:
         if severity not in ["INFO", "MINOR", "MAJOR", "FATAL"]:
             print("write_to_ioc_log: invalid severity ", severity)
             return
@@ -102,33 +102,44 @@ class IsisLogger(Logger):
 
         xml = '<?xml version="1.0" encoding="UTF-8"?>'
         xml += "<message>"
-        xml += "<clientName>%s</clientName>" % src
-        xml += "<severity>%s</severity>" % severity
-        xml += "<contents><![CDATA[%s]]></contents>" % message
+        xml += f"<clientName>{src}</clientName>"
+        xml += f"<severity>{severity}</severity>"
+        xml += f"<contents><![CDATA[{message}]]></contents>"
         xml += "<type>ioclog</type>"
-        xml += "<eventTime>%s</eventTime>" % msg_time_str
+        xml += f"<eventTime>{msg_time_str}</eventTime>"
         xml += "</message>\n"
 
-        with contextlib.closing(socket.socket(socket.AF_INET, socket.SOCK_STREAM)) as sock:
+        if self.sock is not None:
             try:
-                sock.connect((ioc_log_host, ioc_log_port))
-                sock.sendall(codecs.encode(xml, "utf-8"))
-            except Exception:
-                traceback.print_exc()
-                print('While trying to log: "{}"'.format(message))
+                self.sock.sendall(codecs.encode(xml, "utf-8"))
+                return
+            except OSError:
+                self.sock.close()
+                self.sock = None
+
+        try:
+            self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            self.sock.connect((self.ioc_log_host, self.ioc_log_port))
+            self.sock.sendall(codecs.encode(xml, "utf-8"))
+            return
+        except OSError as ex:
+            print(f'While trying to log: "{message}" got {ex}')
+            if self.sock is not None:
+                self.sock.close()
+                self.sock = None
 
 
 class IsisPutLog:
     """
-    ISIS Put Log records puts to a PV from sources external to the IOC/server. These are ultimately written to the put
-    log if the ISIS IOC Log Sever is running.
+    ISIS Put Log records puts to a PV from sources external to the IOC/server.
+    These are ultimately written to the put log if the ISIS IOC Log Sever is running.
     """
 
-    def __init__(self, ioc_name):
+    def __init__(self, ioc_name: str) -> None:
         self.logger = IsisLogger(PUT_LOG_LOGGER_PORT, ioc_name)
         self._ioc_name = ioc_name
 
-    def write_pv_put(self, pv_name, new_value, old_value):
+    def write_pv_put(self, pv_name: str, new_value: float | str, old_value: float | str) -> None:
         """
         Write a pv put to the put log
         Args:
@@ -138,7 +149,5 @@ class IsisPutLog:
         """
         time_now = datetime.datetime.now()
         time_str = time_now.strftime("%d-%b-%y %H:%M:%S")
-        message = "{} {} {} {} {} {}".format(
-            time_str, LOCALHOST, self._ioc_name, pv_name, new_value, old_value
-        )
+        message = f"{time_str} {LOCALHOST} {self._ioc_name} {pv_name} {new_value} {old_value}"
         self.logger.write_to_log(message)
